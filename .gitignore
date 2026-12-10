@@ -4,8 +4,8 @@
 # disable speckit gemini folder
 .gemini
 
-# prompt to not commit
-deleteMePrompt*.md
+# scratch / delete-me files that must not be committed
+deleteMe*
 
 
 # Log file
