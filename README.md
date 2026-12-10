@@ -1,5 +1,9 @@
 # LLM-Assisted Code Reviewer
 
+> **Note:** A few details below are outdated (the Spring Boot version, one module
+> name, and how Checkstyle behaves). For the current, AI-agent-friendly guide —
+> and the authoritative source of truth — see [AGENTS.md](AGENTS.md).
+
 A Spring Boot application that provides automated code review capabilities for GitHub pull requests using Large Language Models (LLMs) and traditional static analysis.
 
 ## 🎯 Project Intention

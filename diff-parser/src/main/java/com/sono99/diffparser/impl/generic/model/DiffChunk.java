@@ -1,96 +1,28 @@
 package com.sono99.diffparser.impl.generic.model;
 
 import com.github.difflib.patch.AbstractDelta;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
- * Represents an individual diff hunk containing source and target line ranges. A hunk is a section
- * of the diff that shows context lines and changes.
+ * A single hunk of a file's diff: the changed region plus its surrounding context, shown on both
+ * the source (old) and target (new) sides.
  *
- * @param sourceLineRange the line range in the source file (nullable for file creation)
- * @param targetLineRange the line range in the target file (nullable for file deletion)
- * @param contextBefore the context lines before the changes
- * @param contextAfter the context lines after the changes
- * @param originalDelta the original java-diff-utils AbstractDelta object for lazy text extraction
+ * <p>Each side is a {@link LineRange}. A side is {@code null} when that side of the hunk has no
+ * lines at all — which only happens at the file extremes:
+ *
+ * <ul>
+ *   <li>{@code sourceLineRange == null} for a <b>created</b> file (there are no old lines).
+ *   <li>{@code targetLineRange == null} for a <b>deleted</b> file (there are no new lines).
+ * </ul>
+ *
+ * <p>For a normal edit both sides are present.
+ *
+ * @param sourceLineRange the hunk's range on the source (old) side, or {@code null} for a created
+ *     file.
+ * @param targetLineRange the hunk's range on the target (new) side, or {@code null} for a deleted
+ *     file.
+ * @param originalDelta the raw java-diff-utils {@link AbstractDelta} for this hunk, kept as an
+ *     escape hatch (e.g. for the raw hunk text). Note: a delta produced by {@code
+ *     UnifiedDiffReader} is always of type {@code CHANGE}.
  */
 public record DiffChunk(
-    LineRange sourceLineRange,
-    LineRange targetLineRange,
-    String contextBefore,
-    String contextAfter,
-    AbstractDelta<String> originalDelta) {
-
-  /**
-   * Gets all line ranges of a specific change type by combining source and target ranges.
-   *
-   * @param changeType the change type to filter by
-   * @return list of matching line ranges
-   */
-  public List<LineRange> getLineRangesByType(LineRange.ChangeType changeType) {
-    List<LineRange> result = new ArrayList<>();
-    if (sourceLineRange != null && sourceLineRange.changeType() == changeType) {
-      result.add(sourceLineRange);
-    }
-    if (targetLineRange != null && targetLineRange.changeType() == changeType) {
-      result.add(targetLineRange);
-    }
-    return result;
-  }
-
-  /**
-   * Checks if this chunk contains any changes (not just context).
-   *
-   * @return true if has actual changes
-   */
-  public boolean hasChanges() {
-    return List.of(sourceLineRange, targetLineRange).stream()
-        .filter(range -> range != null)
-        .anyMatch(range -> range.changeType() != LineRange.ChangeType.EQUAL);
-  }
-
-  /**
-   * Gets the diff text for this hunk. This is useful for sending the hunk's diff context to an LLM.
-   *
-   * @return the diff text for this hunk
-   */
-  public String getDiffTextForHunk() {
-    return originalDelta.toString();
-  }
-
-  /**
-   * Gets the source hunk start line number.
-   *
-   * @return the start line number of the source hunk, or null if no source range
-   */
-  public Integer getSourceHunkStartLine() {
-    return sourceLineRange != null ? sourceLineRange.startLineIndex() : null;
-  }
-
-  /**
-   * Gets the source hunk end line number.
-   *
-   * @return the end line number of the source hunk, or null if no source range
-   */
-  public Integer getSourceHunkEndLine() {
-    return sourceLineRange != null ? sourceLineRange.endLineIndex() : null;
-  }
-
-  /**
-   * Gets the target hunk start line number.
-   *
-   * @return the start line number of the target hunk, or null if no target range
-   */
-  public Integer getTargetHunkStartLineIndex() {
-    return targetLineRange != null ? targetLineRange.startLineIndex() : null;
-  }
-
-  /**
-   * Gets the target hunk end line number.
-   *
-   * @return the end line number of the target hunk, or null if no target range
-   */
-  public Integer getTargetHunkEndLineIndex() {
-    return targetLineRange != null ? targetLineRange.endLineIndex() : null;
-  }
-}
+    LineRange sourceLineRange, LineRange targetLineRange, AbstractDelta<String> originalDelta) {}

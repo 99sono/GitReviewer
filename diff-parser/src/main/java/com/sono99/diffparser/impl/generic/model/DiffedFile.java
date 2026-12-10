@@ -4,77 +4,38 @@ import com.github.difflib.unifieddiff.UnifiedDiffFile;
 import java.util.List;
 
 /**
- * Represents all changes in a single file within a diff. Contains metadata about the file and its
- * diff chunks.
+ * Everything the diff says about a single file: where it lives, whether it was created / deleted /
+ * renamed, and the hunks that changed inside it.
  *
- * @param repositoryPath the path of the repository
- * @param filePath the path of the file
- * @param isCreatedNewInMergeRequest whether the file is created new in the merge request
- * @param isDeleted whether the file is deleted
- * @param isRenamed whether the file is renamed
- * @param oldFilePath the old file path if renamed
- * @param diffChunks the list of diff chunks in this file
- * @param originalDiffFile the original java-diff-utils UnifiedDiffFile object for lazy text
- *     extraction
+ * <p>The path fields come straight from the diff's {@code ---} (from / old) and {@code +++} (to /
+ * new) header lines, so their exact meaning depends on the kind of change:
+ *
+ * <ul>
+ *   <li><b>Normal edit:</b> {@code oldFilePath == filePath} (same path before and after).
+ *   <li><b>Created file:</b> {@code oldFilePath == "/dev/null"}, {@code filePath} is the new path.
+ *   <li><b>Deleted file:</b> {@code oldFilePath} is the old path, {@code filePath == "/dev/null"}.
+ *   <li><b>Renamed file:</b> {@code oldFilePath} is the old path, {@code filePath} is the new path.
+ * </ul>
+ *
+ * @param filePath the file's path after the change (the diff's "+++" / to side). {@code
+ *     "/dev/null"} for a deleted file.
+ * @param isCreatedNewInMergeRequest true when the file did not exist before this change (the diff's
+ *     "---" / from side is {@code /dev/null}).
+ * @param isDeleted true when the file no longer exists after this change (the diff's "+++" / to
+ *     side is {@code /dev/null}).
+ * @param isRenamed true when the file's path changed but it was neither created nor deleted.
+ * @param oldFilePath the file's path before the change (the diff's "---" / from side). Equals
+ *     {@code filePath} for a normal edit; {@code "/dev/null"} for a newly created file.
+ * @param diffChunks the hunks that changed inside this file, in diff order. Empty when the file is
+ *     mentioned but has no hunks (e.g. a pure rename with no content change).
+ * @param originalDiffFile the raw java-diff-utils {@link UnifiedDiffFile} this was built from, kept
+ *     as an escape hatch for anything the fields above do not expose (e.g. the raw patch text).
  */
 public record DiffedFile(
-    String repositoryPath,
     String filePath,
     boolean isCreatedNewInMergeRequest,
     boolean isDeleted,
     boolean isRenamed,
     String oldFilePath,
     List<DiffChunk> diffChunks,
-    UnifiedDiffFile originalDiffFile) {
-  /**
-   * Gets all line ranges from all chunks in this file.
-   *
-   * @return list of all line ranges
-   */
-  public List<LineRange> getAllLineRanges() {
-    return diffChunks.stream()
-        .flatMap(
-            chunk -> {
-              if (chunk.sourceLineRange() != null && chunk.targetLineRange() != null) {
-                return List.of(chunk.sourceLineRange(), chunk.targetLineRange()).stream();
-              } else if (chunk.sourceLineRange() != null) {
-                return List.of(chunk.sourceLineRange()).stream();
-              } else if (chunk.targetLineRange() != null) {
-                return List.of(chunk.targetLineRange()).stream();
-              } else {
-                return List.<LineRange>of().stream();
-              }
-            })
-        .toList();
-  }
-
-  /**
-   * Gets line ranges of a specific change type from all chunks.
-   *
-   * @param changeType the change type
-   * @return list of matching line ranges
-   */
-  public List<LineRange> getLineRangesByType(LineRange.ChangeType changeType) {
-    return diffChunks.stream()
-        .flatMap(chunk -> chunk.getLineRangesByType(changeType).stream())
-        .toList();
-  }
-
-  /**
-   * Checks if this file has any actual changes (not just context).
-   *
-   * @return true if has changes
-   */
-  public boolean hasChanges() {
-    return diffChunks.stream().anyMatch(DiffChunk::hasChanges);
-  }
-
-  /**
-   * Gets the diff text for this file. This is useful for sending the file's diff context to an LLM.
-   *
-   * @return the diff text for this file
-   */
-  public String getDiffTextForFile() {
-    return originalDiffFile.getPatch().toString();
-  }
-}
+    UnifiedDiffFile originalDiffFile) {}

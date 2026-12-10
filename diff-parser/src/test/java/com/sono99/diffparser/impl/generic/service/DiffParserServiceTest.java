@@ -8,11 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sono99.diffparser.impl.generic.model.DiffChunk;
 import com.sono99.diffparser.impl.generic.model.DiffedFile;
-import com.sono99.diffparser.impl.generic.model.LineRange;
 import com.sono99.diffparser.impl.generic.model.ParsedDiff;
+import com.sono99.diffparser.impl.utils.BasicTestHelper;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +18,17 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ContextConfiguration;
 
+/**
+ * Fixture-based unit tests for {@link DiffParserService}, run against the committed diffs in {@code
+ * src/test/resources/diff-examples/}. The fixtures cover the full spectrum of change shapes (a
+ * multi-file diff with created/deleted/modified files, a dedicated rename fixture, plus inline
+ * minimal and malformed inputs), and the tests pin the parser's observable contract: file status
+ * flags and paths, hunk line ranges in both coordinate systems, structurally derived totals, and
+ * graceful handling of bad input.
+ *
+ * <p>For the end-to-end acceptance suite built from real commits, see {@code
+ * DiffParserAcceptanceTest}.
+ */
 @SpringBootTest
 @ContextConfiguration(classes = {DiffParserService.class})
 class DiffParserServiceTest {
@@ -28,20 +37,25 @@ class DiffParserServiceTest {
 
   @Autowired private DiffParserService diffParserService;
 
+  /**
+   * Sanity check that the Spring context wires {@link DiffParserService} at all. If this fails,
+   * nothing else in this class can run, so it earns its keep as a fast, obvious failure signal.
+   */
   @Test
   void contextLoads() {
     assertNotNull(diffParserService);
   }
 
   /**
-   * Tests that the DiffParserService can successfully parse a complex Git diff file
-   * (`git_diff_01.diff`) and produce a valid `ParsedDiff` object. This test ensures the basic
-   * parsing mechanism is functional and that the original diff content is retained.
+   * The smoke test: parse a real, multi-file Git diff ({@code git_diff_01.diff}) end to end and
+   * check the two most basic promises — the result is valid, and the original diff text is
+   * preserved verbatim in {@code originalDiffContent()} (the escape hatch downstream consumers may
+   * need). If this breaks, the parser is fundamentally broken; everything else here is detail.
    */
   @Test
   void shouldParseGitDiff01Successfully() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_01.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
 
     // When
     ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(diffContent);
@@ -49,19 +63,20 @@ class DiffParserServiceTest {
     // Then
     assertNotNull(parsedDiff);
     assertTrue(parsedDiff.isValid());
-    assertEquals(diffContent, parsedDiff.getOriginalDiffContent());
+    assertEquals(diffContent, parsedDiff.originalDiffContent());
   }
 
   /**
-   * Tests the service's ability to correctly identify and represent a deleted file within a Git
-   * diff. It asserts that the `DiffedFile` object for a deleted file has the `isDeleted()` flag set
-   * to true, `isCreatedNewInMergeRequest()` to false, and that its `oldFilePath()` points to the
-   * original path while `filePath()` is `/dev/null`.
+   * A deleted file is the trickiest path shape the parser handles, because the diff's {@code +++}
+   * header is the {@code /dev/null} sentinel rather than a real path. This test pins the whole
+   * convention: {@code isDeleted()} is true, the real path survives in {@code oldFilePath()}, and
+   * {@code filePath()} becomes {@code "/dev/null"}. Getting this backwards would silently point
+   * downstream rules at a file that no longer exists.
    */
   @Test
   void shouldDetectFileDeletion() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_01.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
     String deletedOldFilePathExpected = "java-parser/ACTIONPLAN.md";
     String deletedFileNewFilePathExpected = "/dev/null";
 
@@ -85,15 +100,15 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Verifies that the service accurately identifies a newly created file within a Git diff. It
-   * checks that the `DiffedFile` object for a new file has `isCreatedNewInMergeRequest()` set to
-   * true, `isDeleted()` to false, and that its `oldFilePath()` is `/dev/null` while `filePath()`
-   * points to the new file path.
+   * The mirror image of deletion: a created file's {@code ---} header is {@code /dev/null}. Pins
+   * that {@code isCreatedNewInMergeRequest()} is true, {@code oldFilePath()} is the sentinel, and
+   * {@code filePath()} holds the new path. Created vs. deleted is the single most important
+   * distinction for a review tool — a rule must never try to read the "old" side of a new file.
    */
   @Test
   void shouldDetectFileCreation() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_01.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
     String createdFilePath =
         "java-parser/src/main/java/com/sono99/javaparser/api/v1/model/AbstractJavaNodeV1.java";
 
@@ -117,14 +132,14 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Confirms that the service correctly identifies a modified file within a Git diff. This test
-   * checks that a `DiffedFile` object for a modified file has both `isCreatedNewInMergeRequest()`
-   * and `isDeleted()` set to false, and that its `oldFilePath()` and `filePath()` are identical.
+   * The boring-but-essential baseline: an ordinary edit (neither created, deleted, nor renamed)
+   * keeps {@code oldFilePath() == filePath()} and all three status flags false. Every other test in
+   * this class is a variation on this shape, so pinning the baseline cheaply protects all of them.
    */
   @Test
   void shouldDetectFileModification() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_01.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
     String modifiedFilePath = "java-parser/pom.xml";
 
     // When
@@ -147,15 +162,16 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Ensures that the service correctly identifies file renames within a Git diff. This test
-   * verifies that a `DiffedFile` object representing a renamed file has `isRenamed()` set to true,
-   * and that both `oldFilePath()` and `filePath()` reflect the correct paths before and after the
-   * rename.
+   * Renames are detected from the diff's {@code rename from}/{@code rename to} metadata (the parser
+   * compares {@code fromFile != toFile}), not from {@code /dev/null} sentinels. This test uses the
+   * dedicated rename fixture ({@code git_diff_03_rename.diff}) to pin that a rename keeps both real
+   * paths, sets {@code isRenamed()}, and does NOT set the created/deleted flags — a rename is a
+   * move, not a new file.
    */
   @Test
   void shouldDetectFileRename() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_03_rename.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_03_rename.diff");
     String oldFilePath = "old_file.txt";
     String newFilePath = "new_file.txt";
 
@@ -181,14 +197,15 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Verifies that the service correctly handles line ranges for a newly created file. It asserts
-   * that for a new file, the `sourceLineRange()` of its diff chunks is null, while the
-   * `targetLineRange()` is not null and has a `ChangeType` of `CHANGE`.
+   * A created file has no "before" side, so the parser must leave {@code sourceLineRange()} null
+   * rather than inventing an empty range. That null is the contract downstream code relies on:
+   * {@code sourceLineRange == null} means "the file did not exist before." The deliberate {@code
+   * assertNull} matters — an empty-but-non-null range would be a silent voodoo value.
    */
   @Test
   void shouldHandleLineRangesForNewFile() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_01.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
     String newFilePath =
         "java-parser/src/main/java/com/sono99/javaparser/api/v1/model/JavadocNodeV1.java";
 
@@ -214,22 +231,19 @@ class DiffParserServiceTest {
 
     assertNotNull(
         firstChunk.targetLineRange(), "Target line range should not be null for a new file");
-
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        firstChunk.targetLineRange().changeType(),
-        "Change type for new file target range should be CHANGE");
   }
 
   /**
-   * Validates that the service correctly extracts and populates the `DiffChunk` content and line
-   * ranges for a modified file. It checks the `startLine()` and `endLine()` for both source and
-   * target line ranges within a modified file's diff chunk.
+   * Pins the exact hunk geometry of a real modified file (java-parser/pom.xml in git_diff_01): the
+   * source range is 0-based [0..7] and the target range [0..6] — one line shorter on the target
+   * side because the hunk deletes more than it adds. Exact numbers matter because the whole product
+   * is "the affected range in the new file": an off-by-one here would make rules fire on the wrong
+   * lines.
    */
   @Test
   void shouldValidateDiffChunkContentForModifiedFile() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_01.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
     String modifiedFilePath = "java-parser/pom.xml";
 
     // When
@@ -268,14 +282,15 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Verifies that the `ChangeType` is correctly assigned to `LineRange` objects within diff chunks
-   * for modified, deleted, and new files. This test ensures the accurate categorization of changes
-   * at the line range level.
+   * The null-presence contract in one test: a modified file has BOTH ranges, a deleted file has
+   * only the source range, a created file has only the target range. The java-parser and
+   * rule-engine layers branch on this invariant, so it is worth asserting all three states from one
+   * fixture instead of spreading the knowledge across tests.
    */
   @Test
-  void shouldValidateLineRangeChangeTypes() throws IOException {
+  void shouldValidateLineRangePresenceForEachFileState() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_01.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
 
     // When
     ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(diffContent);
@@ -283,7 +298,7 @@ class DiffParserServiceTest {
     // Then
     assertTrue(parsedDiff.isValid());
 
-    // --- Test for a modified file (java-parser/pom.xml) ---
+    // --- Modified file (java-parser/pom.xml): both sides present ---
     String modifiedFilePath = "java-parser/pom.xml";
     DiffedFile modifiedFile =
         parsedDiff.topLevelResult().diffedFiles().stream()
@@ -293,71 +308,207 @@ class DiffParserServiceTest {
     assertNotNull(modifiedFile, "Modified file not found");
     assertFalse(modifiedFile.diffChunks().isEmpty(), "Modified file should have diff chunks");
     DiffChunk modifiedChunk = modifiedFile.diffChunks().get(0);
+    assertNotNull(modifiedChunk.sourceLineRange(), "Modified file should have a source line range");
+    assertNotNull(modifiedChunk.targetLineRange(), "Modified file should have a target line range");
 
-    assertNotNull(
-        modifiedChunk.sourceLineRange(), "Source line range should not be null for modified file");
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        modifiedChunk.sourceLineRange().changeType(),
-        "Change type for modified source should be CHANGE");
-    assertNotNull(
-        modifiedChunk.targetLineRange(), "Target line range should not be null for modified file");
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        modifiedChunk.targetLineRange().changeType(),
-        "Change type for modified target should be CHANGE");
-
-    // --- Test for a deleted file (java-parser/ACTIONPLAN.md) ---
-
-    String deletedFilePathForTesting = "java-parser/ACTIONPLAN.md"; // Corrected path
-
+    // --- Deleted file (java-parser/ACTIONPLAN.md): source side only ---
+    String deletedFilePath = "java-parser/ACTIONPLAN.md";
     DiffedFile deletedFile =
         parsedDiff.topLevelResult().diffedFiles().stream()
-            .filter(file -> file.oldFilePath().equals(deletedFilePathForTesting))
+            .filter(file -> file.oldFilePath().equals(deletedFilePath))
             .findFirst()
             .orElse(null);
-
     assertNotNull(deletedFile, "Deleted file not found");
-
     assertFalse(deletedFile.diffChunks().isEmpty(), "Deleted file should have diff chunks");
-
     DiffChunk deletedChunk = deletedFile.diffChunks().get(0);
+    assertNotNull(deletedChunk.sourceLineRange(), "Deleted file should have a source line range");
+    assertNull(deletedChunk.targetLineRange(), "Deleted file should have no target line range");
 
-    assertNotNull(
-        deletedChunk.sourceLineRange(), "Source line range should not be null for deleted file");
-
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        deletedChunk.sourceLineRange().changeType(),
-        "Change type for deleted source should be CHANGE");
-
-    assertNull(deletedChunk.targetLineRange(), "Target line range should be null for deleted file");
-
-    // --- Test for a new file
-    // (java-parser/src/main/java/com/sono99/javaparser/api/v1/model/JavadocNodeV1.java) ---
-
-    String newFilePathForTesting =
-        "java-parser/src/main/java/com/sono99/javaparser/api/v1/model/JavadocNodeV1.java"; // Corrected path
-
+    // --- Created file (JavadocNodeV1.java): target side only ---
+    String newFilePath =
+        "java-parser/src/main/java/com/sono99/javaparser/api/v1/model/JavadocNodeV1.java";
     DiffedFile newFile =
         parsedDiff.topLevelResult().diffedFiles().stream()
-            .filter(file -> file.filePath().equals(newFilePathForTesting))
+            .filter(file -> file.filePath().equals(newFilePath))
             .findFirst()
             .orElse(null);
-    assertNotNull(newFile, "New file not found");
-    assertFalse(newFile.diffChunks().isEmpty(), "New file should have diff chunks");
+    assertNotNull(newFile, "Created file not found");
+    assertFalse(newFile.diffChunks().isEmpty(), "Created file should have diff chunks");
     DiffChunk newChunk = newFile.diffChunks().get(0);
-
-    assertNull(newChunk.sourceLineRange(), "Source line range should be null for new file");
-    assertNotNull(newChunk.targetLineRange(), "Target line range should not be null for new file");
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        newChunk.targetLineRange().changeType(),
-        "Change type for new target should be Change");
+    assertNull(newChunk.sourceLineRange(), "Created file should have no source line range");
+    assertNotNull(newChunk.targetLineRange(), "Created file should have a target line range");
   }
 
-  private String readDiffContent(String resourceFileName) throws IOException {
-    Path resourcePath = Path.of("src/test/resources/diff-examples/" + resourceFileName);
-    return Files.readString(resourcePath);
+  /**
+   * Cross-checks {@code totalFilesChanged()} against an independent raw-text count of {@code diff
+   * --git} lines in the same fixture. Two different derivation paths agreeing on the same input is
+   * the cheapest possible proof that the file-level bookkeeping is right.
+   */
+  @Test
+  void shouldValidateTotalFilesChanged() throws IOException {
+    // Given
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
+
+    // When
+    ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(diffContent);
+
+    // Then
+    assertTrue(parsedDiff.isValid());
+    // Count the number of 'diff --git' lines
+    long expectedFilesChanged =
+        diffContent.lines().filter(line -> line.startsWith("diff --git")).count();
+    assertEquals(expectedFilesChanged, parsedDiff.topLevelResult().totalFilesChanged());
+  }
+
+  /**
+   * The important totals test. The parser derives {@code totalAdditions()} structurally (summing
+   * each hunk's added-line positions from java-diff-utils), never by counting {@code +} lines in
+   * the raw text. This test recomputes the naive raw-text count independently and requires the two
+   * to agree — independent validation that the structural derivation is correct on a real, messy
+   * multi-file diff.
+   */
+  @Test
+  void shouldValidateTotalAdditions() throws IOException {
+    // Given
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
+
+    // When
+    ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(diffContent);
+
+    // Then
+    assertTrue(parsedDiff.isValid());
+    // Count lines starting with '+' but not '+++'
+    long expectedAdditions =
+        diffContent.lines().filter(line -> line.startsWith("+") && !line.startsWith("+++")).count();
+    assertEquals(expectedAdditions, parsedDiff.topLevelResult().totalAdditions());
+  }
+
+  /**
+   * The deletion-side twin of {@link #shouldValidateTotalAdditions()}: the structurally derived
+   * {@code totalDeletions()} must equal an independent raw-text count of {@code -} lines (minus the
+   * {@code ---} file headers) on the same fixture.
+   */
+  @Test
+  void shouldValidateTotalDeletions() throws IOException {
+    // Given
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
+
+    // When
+    ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(diffContent);
+
+    // Then
+    assertTrue(parsedDiff.isValid());
+    // Count lines starting with '-' but not '---'
+    long expectedDeletions =
+        diffContent.lines().filter(line -> line.startsWith("-") && !line.startsWith("---")).count();
+    assertEquals(expectedDeletions, parsedDiff.topLevelResult().totalDeletions());
+  }
+
+  /**
+   * Garbage-in behavior: an empty string must come back as an invalid parse with all-zero totals —
+   * not an exception, and not a silently "valid" empty diff. A review pipeline will occasionally
+   * hand the parser empty input; it has to fail loudly and cleanly, not mysteriously.
+   */
+  @Test
+  void shouldHandleEmptyDiffString() {
+    // Given
+    String emptyDiff = "";
+
+    // When
+    ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(emptyDiff);
+
+    // Then
+    assertFalse(parsedDiff.isValid());
+    assertEquals(0, parsedDiff.topLevelResult().totalFilesChanged());
+    assertEquals(0, parsedDiff.topLevelResult().totalAdditions());
+    assertEquals(0, parsedDiff.topLevelResult().totalDeletions());
+  }
+
+  /**
+   * Same contract as {@link #shouldHandleEmptyDiffString()} but for arbitrary non-diff text: the
+   * parser must not throw an unhandled exception (java-diff-utils would happily choke on it) and
+   * must report invalid with zero totals. This is the "don't crash the review on a bad PR"
+   * guarantee.
+   */
+  @Test
+  void shouldHandleMalformedDiffString() {
+    // Given
+    String malformedDiff = "hello world\nnot a diff";
+
+    // When
+    ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(malformedDiff);
+
+    // Then
+    assertFalse(parsedDiff.isValid());
+    assertEquals(0, parsedDiff.topLevelResult().totalFilesChanged());
+    assertEquals(0, parsedDiff.topLevelResult().totalAdditions());
+    assertEquals(0, parsedDiff.topLevelResult().totalDeletions());
+  }
+
+  /**
+   * A subtle edge: a diff with file headers but zero hunks is structurally VALID (one file is
+   * mentioned) yet has zero additions and zero deletions. The test pins that the parser does not
+   * confuse "file present in the diff" with "file changed" — a PR can list files that ended up
+   * unchanged, and the totals must stay honest about it.
+   */
+  @Test
+  void shouldHandleDiffWithNoChanges() {
+    // Given: A diff with file headers but no changes
+    String noChangesDiff =
+        """
+        diff --git a/test.txt b/test.txt
+        index 1234567..abcdef0 100644
+        --- a/test.txt
+        +++ b/test.txt
+        """;
+
+    // When
+    ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(noChangesDiff);
+
+    // Then
+    assertTrue(parsedDiff.isValid()); // Valid diff structure, just no changes
+    assertEquals(1, parsedDiff.topLevelResult().totalFilesChanged()); // One file mentioned
+    assertEquals(0, parsedDiff.topLevelResult().totalAdditions());
+    assertEquals(0, parsedDiff.topLevelResult().totalDeletions());
+  }
+
+  /**
+   * The minimal end-to-end case: one file, one hunk, one deletion + two additions, written inline
+   * so the expected totals (+2/-1) are trivially auditable by eye. Every aggregate assertion in the
+   * fixture-based tests is ultimately grounded in cases like this, where the diff is small enough
+   * to verify by reading it.
+   */
+  @Test
+  void shouldHandleSingleFileSingleHunkDiff() {
+    // Given: Minimal diff with one file and one hunk
+    String singleFileDiff =
+        """
+        diff --git a/test.txt b/test.txt
+        index 1234567..abcdef0 100644
+        --- a/test.txt
+        +++ b/test.txt
+        @@ -1,2 +1,3 @@
+         line1
+        -line2
+        +line2 modified
+        +line3
+        """;
+
+    // When
+    ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(singleFileDiff);
+
+    // Then
+    assertTrue(parsedDiff.isValid());
+    assertEquals(1, parsedDiff.topLevelResult().totalFilesChanged());
+    assertEquals(2, parsedDiff.topLevelResult().totalAdditions()); // +line2 modified, +line3
+    assertEquals(1, parsedDiff.topLevelResult().totalDeletions()); // -line2
+
+    // Validate file details
+    assertEquals(1, parsedDiff.topLevelResult().diffedFiles().size());
+    DiffedFile file = parsedDiff.topLevelResult().diffedFiles().get(0);
+    assertEquals("test.txt", file.filePath());
+    assertFalse(file.isDeleted());
+    assertFalse(file.isCreatedNewInMergeRequest());
+    assertFalse(file.isRenamed());
   }
 }

@@ -7,11 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sono99.diffparser.impl.generic.model.DiffChunk;
 import com.sono99.diffparser.impl.generic.model.DiffedFile;
-import com.sono99.diffparser.impl.generic.model.LineRange;
 import com.sono99.diffparser.impl.generic.model.ParsedDiff;
+import com.sono99.diffparser.impl.utils.BasicTestHelper;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -20,6 +18,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ContextConfiguration;
 
+/**
+ * Line-level tests against {@code git_diff_02.diff}: a single-file diff of DiffParserService.java
+ * itself with one hand-crafted line addition and one line modification. The fixture is deliberately
+ * small and known by heart, so these tests can assert exact indices — which chunk line corresponds
+ * to which file line — without ambiguity.
+ */
 @SpringBootTest
 @ContextConfiguration(classes = {DiffParserService.class})
 class ParseDiffWithLineAdditionAndModificationTest {
@@ -30,11 +34,8 @@ class ParseDiffWithLineAdditionAndModificationTest {
   @Autowired private DiffParserService diffParserService;
 
   /**
-   * Helper method to read the content of a diff file from the test resources.
-   *
-   * @param resourceFileName The name of the diff file (e.g., "git_diff_02.diff").
-   * @return The content of the diff file as a String.
-   * @throws IOException If an error occurs while reading the file.
+   * Sanity check that the Spring context wires {@link DiffParserService} at all — same fast,
+   * obvious failure signal as in {@code DiffParserServiceTest}.
    */
   @Test
   void contextLoads() {
@@ -42,14 +43,15 @@ class ParseDiffWithLineAdditionAndModificationTest {
   }
 
   /**
-   * Tests that the DiffParserService can successfully parse `git_diff_02.diff` and produce a valid
-   * `ParsedDiff` object. This ensures the basic parsing mechanism is functional and that the
-   * original diff content is retained.
+   * Smoke test for the second fixture. git_diff_02.diff is a single-file diff of this very service
+   * (DiffParserService.java) with a hand-crafted addition and modification, which is what makes it
+   * the right fixture for pinning line-level behavior. This test just confirms the parse is valid
+   * and the original text is preserved.
    */
   @Test
   void shouldParseGitDiff02Successfully() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_02.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_02.diff");
 
     // When
     ParsedDiff parsedDiff = diffParserService.parseUnifiedDiff(diffContent);
@@ -57,17 +59,19 @@ class ParseDiffWithLineAdditionAndModificationTest {
     // Then
     assertNotNull(parsedDiff);
     assertTrue(parsedDiff.isValid());
-    assertEquals(diffContent, parsedDiff.getOriginalDiffContent());
+    assertEquals(diffContent, parsedDiff.originalDiffContent());
   }
 
   /**
-   * Tests that the DiffParserService correctly identifies `DiffParserService.java` within the
-   * parsed `git_diff_02.diff`.
+   * File-location check: the fixture's single file must be findable by its exact path. Trivial on
+   * its own, but every subsequent test in this class filters the parsed files by this path — if the
+   * lookup ever broke, those tests would fail for the wrong reason, so it is worth pinning
+   * separately.
    */
   @Test
   void shouldIdentifyDiffParserServiceFile() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_02.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_02.diff");
     String targetFilePath =
         "diff-parser/src/main/java/com/sono99/diffparser/impl/generic/service/DiffParserService.java";
 
@@ -88,15 +92,17 @@ class ParseDiffWithLineAdditionAndModificationTest {
   }
 
   /**
-   * This test validates the indexing behavior of `LineRange.startLine()` and `LineRange.endLine()`
-   * and the content of the `originalGithubChunk` for the `DiffParserService.java` file in
-   * `git_diff_02.diff`. It asserts that the line ranges and content accurately reflect the changes
-   * observed in the debugger and the diff hunk header `@@ -42,11 +42,12 @@`.
+   * The core line-level test of this class. The fixture's hunk header is {@code @@ -42,11
+   * +42,12 @@}: the source side spans 1-based lines 42-52 (0-based 41-51) and the target side 42-53
+   * (0-based 41-52) — one line longer because the hunk adds a line. The test pins both coordinate
+   * systems (0-based indices AND the 1-based {@code getStartLine}/{@code getEndLine}) and checks
+   * the chunk content line by line, including which lines are context, added, or modified. This is
+   * exactly the mapping a review rule needs: "the change lives in lines 42-53 of the new file."
    */
   @Test
   void shouldValidateLineRangesForSpecificChanges() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_02.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_02.diff");
     String targetFilePath =
         "diff-parser/src/main/java/com/sono99/diffparser/impl/generic/service/DiffParserService.java";
 
@@ -140,14 +146,6 @@ class ParseDiffWithLineAdditionAndModificationTest {
     assertEquals(
         53, diffChunk.targetLineRange().getEndLine(), "Target 1-based end line should be 53");
 
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        diffChunk.sourceLineRange().changeType(),
-        "Source LineRange ChangeType should be CHANGE");
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        diffChunk.targetLineRange().changeType(),
-        "Target LineRange ChangeType should be CHANGE");
     // --- Validate Content of originalGitHubChunk ---
     // Source chunk content validation
     List<String> sourceLines = diffChunk.sourceLineRange().originalGitHubChunk().getLines();
@@ -189,14 +187,15 @@ class ParseDiffWithLineAdditionAndModificationTest {
   }
 
   /**
-   * Tests that the service correctly detects the specific line addition in `git_diff_02.diff`. It
-   * validates that the chunk contains the added line and that the target line range accounts for
-   * it.
+   * Pinpoints a single added line (the dummy comment at new-file line 45) and verifies it sits at
+   * the exact expected index inside the target chunk. The interesting part is the coordinate
+   * arithmetic: the chunk starts at 0-based index 41, so chunk element 3 is new-file line 45 — an
+   * off-by-one anywhere in that chain would misattribute the change.
    */
   @Test
   void shouldDetectLineAdditionAtSpecificLine() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_02.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_02.diff");
     String targetFilePath =
         "diff-parser/src/main/java/com/sono99/diffparser/impl/generic/service/DiffParserService.java";
     String addedLineContent =
@@ -233,14 +232,16 @@ class ParseDiffWithLineAdditionAndModificationTest {
   }
 
   /**
-   * Tests that the service correctly detects the specific line modification in `git_diff_02.diff`.
-   * It validates that the chunk contains the modified line and that the target line range accounts
-   * for it.
+   * The addition-side twin for a MODIFIED line (the "(b) Convert..." comment at new-file line 50).
+   * A modification is a deletion on the source side and an addition on the target side at once;
+   * this test confirms the modified line shows up in the target chunk at the expected index (chunk
+   * element 8 = 0-based 49 = 1-based line 50). The LOGGER lines are deliberate: when this ever
+   * fails, the dump makes an off-by-one diagnosable without a debugger.
    */
   @Test
   void shouldDetectLineModificationAtSpecificLine() throws IOException {
     // Given
-    String diffContent = readDiffContent("git_diff_02.diff");
+    String diffContent = BasicTestHelper.readTestResourceToString("git_diff_02.diff");
     String targetFilePath =
         "diff-parser/src/main/java/com/sono99/diffparser/impl/generic/service/DiffParserService.java";
     String modifiedLineContent =
@@ -281,17 +282,5 @@ class ParseDiffWithLineAdditionAndModificationTest {
         modifiedLineContent,
         targetLines.get(8),
         "Modified line content mismatch at expected index");
-  }
-
-  /**
-   * Helper method to read the content of a diff file from the test resources.
-   *
-   * @param resourceFileName The name of the diff file (e.g., "git_diff_02.diff").
-   * @return The content of the diff file as a String.
-   * @throws IOException If an error occurs while reading the file.
-   */
-  private String readDiffContent(String resourceFileName) throws IOException {
-    Path resourcePath = Path.of("src/test/resources/diff-examples/" + resourceFileName);
-    return Files.readString(resourcePath);
   }
 }

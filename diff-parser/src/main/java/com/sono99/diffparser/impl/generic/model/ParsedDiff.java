@@ -1,66 +1,21 @@
 package com.sono99.diffparser.impl.generic.model;
 
 import com.github.difflib.unifieddiff.UnifiedDiff;
-import java.util.List;
 
 /**
- * Main container for parsed diff results. This is the primary output of the diff parsing service.
+ * The result of parsing one unified diff: the structured {@link TopLevelDiffResult} plus the
+ * original inputs kept for reference.
  *
- * @param topLevelResult the top-level result containing all diffed files
- * @param originalDiffContent the original diff content as a string
- * @param originalGitHubUnifiedDiff The the original github java-diff-utils {@link
- *     com.github.difflib.unifieddiff.UnifiedDiff} object that we parsed data into.
- * @param isValid whether the diff was parsed successfully
+ * @param topLevelResult the parsed files and whole-diff counters. Empty when the diff could not be
+ *     parsed.
+ * @param originalDiffContent the exact diff text this was parsed from, unchanged.
+ * @param originalGitHubUnifiedDiff the raw java-diff-utils {@link UnifiedDiff} the text was parsed
+ *     into, kept as an escape hatch. {@code null} when the input was empty or parsing failed.
+ * @param isValid true when the diff parsed into at least one file. False for empty/null input,
+ *     unparseable input, or a diff that contains no files.
  */
 public record ParsedDiff(
     TopLevelDiffResult topLevelResult,
     String originalDiffContent,
     UnifiedDiff originalGitHubUnifiedDiff,
-    boolean isValid) {
-  /**
-   * Gets all diffed files.
-   *
-   * @return list of diffed files
-   */
-  public List<DiffedFile> getDiffedFiles() {
-    return topLevelResult.diffedFiles();
-  }
-
-  /**
-   * Gets all line ranges from the diff.
-   *
-   * @return list of all line ranges
-   */
-  public List<LineRange> getAllLineRanges() {
-    return topLevelResult.getAllLineRanges();
-  }
-
-  /**
-   * Gets line ranges of a specific change type.
-   *
-   * @param changeType the change type
-   * @return list of matching line ranges
-   */
-  public List<LineRange> getLineRangesByType(LineRange.ChangeType changeType) {
-    return topLevelResult.getLineRangesByType(changeType);
-  }
-
-  /**
-   * Checks if the diff has any actual changes.
-   *
-   * @return true if has changes
-   */
-  public boolean hasChanges() {
-    return topLevelResult.hasChanges();
-  }
-
-  /**
-   * Gets the diff text for the entire merge request. This is useful for sending the complete diff
-   * context to an LLM.
-   *
-   * @return the full diff text
-   */
-  public String getOriginalDiffContent() {
-    return originalDiffContent;
-  }
-}
+    boolean isValid) {}

@@ -1,0 +1,5 @@
+# agent-metadata holds ephemeral sub-agent work artifacts.
+# Ignore everything in this folder, EXCEPT the two files that document it.
+*
+!.gitignore
+!README.md
