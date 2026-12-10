@@ -7,127 +7,79 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Represents a contiguous range of lines within a diff, typically corresponding to either the
- * source (old) or target (new) side of a change. This record is designed for intersecting with AST
- * nodes for targeted analysis.
+ * One contiguous block of lines on a single side of a diff hunk — either the source (old) side or
+ * the target (new) side.
  *
- * <p>This {@code LineRange} directly wraps the {@link com.github.difflib.patch.Chunk} concept from
- * the underlying `java-diff-utils` library. A {@code Chunk} represents a block of lines in either
- * the original or revised text. The indices within this {@code LineRange} ({@code startLineIndex}
- * and {@code endLineIndex}) are **0-based**, aligning with array indexing and the internal
- * representation of the `java-diff-utils` library.
+ * <p>This is the unit the rest of GitReviewer reasons about: "the change touches target lines
+ * 41..52 (0-based)." It wraps the {@link Chunk} that java-diff-utils produced for that side of the
+ * hunk, so the line text and the exact lines that changed stay reachable.
  *
- * <p>For example, a diff hunk header like `@@ -42,11 +42,12 @@ public class DiffParserService`
- * indicates:
+ * <p>Both indices are <b>0-based</b> — they line up with array indexing, {@link
+ * Chunk#getPosition()} and {@link Chunk#last()}. Use {@link #getStartLine()} / {@link
+ * #getEndLine()} when you need human 1-based line numbers.
+ *
+ * <p>Example — the hunk header {@code @@ -42,11 +42,12 @@} describes:
  *
  * <ul>
- *   <li>**Source (old) side:** Starts at 1-based line 42, spans 11 lines. This corresponds to a
- *       {@code LineRange} with {@code startLineIndex = 41} and {@code endLineIndex = 51} (41 + 11 -
- *       1).
- *   <li>**Target (new) side:** Starts at 1-based line 42, spans 12 lines. This corresponds to a
- *       {@code LineRange} with {@code startLineIndex = 41} and {@code endLineIndex = 52} (41 + 12 -
- *       1).
+ *   <li>Source (old) side: 1-based lines 42..52, i.e. 0-based indices 41..51.
+ *   <li>Target (new) side: 1-based lines 42..53, i.e. 0-based indices 41..52.
  * </ul>
  *
- * @param startLineIndex The 0-based starting index of the line range. This corresponds to {@link
- *     Chunk#getPosition()}.
- * @param endLineIndex The 0-based ending index of the line range. This corresponds to {@link
- *     Chunk#last()}.
- * @param originalGitHubChunk The {@link com.github.difflib.patch.Chunk} object from the
- *     `java-diff-utils` library that this {@code LineRange} wraps. It provides access to the actual
- *     lines of code within this chunk.
- * @param changeType The type of change represented by this line range (e.g., INSERT, DELETE,
- *     CHANGE, EQUAL). See {@link ChangeType}.
+ * @param startLineIndex 0-based index of the first line of this block (== {@link
+ *     Chunk#getPosition()}).
+ * @param endLineIndex 0-based index of the last line of this block (== {@link Chunk#last()}).
+ * @param originalGitHubChunk the java-diff-utils {@link Chunk} this range wraps. It holds the line
+ *     text of the block and the 1-based positions of the lines that actually changed within it.
  */
-public record LineRange(
-    int startLineIndex,
-    int endLineIndex,
-    Chunk<String> originalGitHubChunk,
-    ChangeType changeType) {
+public record LineRange(int startLineIndex, int endLineIndex, Chunk<String> originalGitHubChunk) {
 
   /**
-   * Returns the 1-based starting line number of this range.
+   * The 1-based number of the first line of this block.
    *
-   * <p>This is derived from {@code startLineIndex} by adding 1, converting from a 0-based index to
-   * a 1-based line number, which is commonly used in diff tools and text editors.
-   *
-   * @return The 1-based starting line number.
+   * @return {@code startLineIndex + 1}.
    */
   public int getStartLine() {
     return startLineIndex + 1;
   }
 
   /**
-   * Returns the 1-based ending line number of this range.
+   * The 1-based number of the last line of this block.
    *
-   * <p>This is derived from {@code endLineIndex} by adding 1, converting from a 0-based index to a
-   * 1-based line number, which is commonly used in diff tools and text editors.
-   *
-   * @return The 1-based ending line number.
+   * @return {@code endLineIndex + 1}.
    */
   public int getEndLine() {
     return endLineIndex + 1;
   }
 
-  /** See {@link com.github.difflib.patch.DeltaType}. */
-  public enum ChangeType {
-    INSERT,
-    DELETE,
-    CHANGE,
-    EQUAL
-  }
-
   /**
-   * Checks if this line range intersects with another range.
+   * Every line of this block, joined with newlines, exactly as it appears on this side of the hunk
+   * (context lines included).
    *
-   * @param other the other line range
-   * @return true if they intersect
-   */
-  public boolean intersects(LineRange other) {
-    return this.startLineIndex <= other.endLineIndex && other.startLineIndex <= this.endLineIndex;
-  }
-
-  /**
-   * Checks if a line number is within this range.
-   *
-   * @param lineIndexNumber the line number to check
-   * @return true if within range
-   */
-  public boolean containsLineIndex(int lineIndexNumber) {
-    return lineIndexNumber >= startLineIndex && lineIndexNumber <= endLineIndex;
-  }
-
-  /**
-   * Returns the lines of code associated with this chunk as a single string, joined by newlines.
-   *
-   * @return A string containing all lines of the original GitHub chunk.
+   * @return the block's lines as a single string.
    */
   public String getChunkLinesAsString() {
     return String.join("\n", originalGitHubChunk.getLines());
   }
 
   /**
-   * Returns a list of 1-based line numbers where changes occurred within this chunk.
+   * The 1-based line numbers, within this block, that the diff marks as changed — the lines added
+   * on the target side, or removed on the source side.
    *
-   * <p>This method leverages the {@link Chunk#getChangePosition()}. It's important to note that
-   * despite the name 'position', the values returned by the GitHub API are actual 1-based line
-   * numbers, not 0-based indices.
+   * <p>These come from {@link Chunk#getChangePosition()}. Despite the library's name, the values
+   * are real 1-based line numbers, not 0-based indices. (Chunks produced by {@code
+   * UnifiedDiffReader} always carry a non-null change-position list.)
    *
-   * @return A list of 1-based line numbers indicating change positions.
+   * @return the changed line numbers, 1-based.
    */
   public List<Integer> getChangedLineNumbers() {
     return new ArrayList<>(originalGitHubChunk.getChangePosition());
   }
 
   /**
-   * Returns a map where the key is a 1-based line number that has changed within this chunk, and
-   * the value is the corresponding line content.
+   * The same changed lines as {@link #getChangedLineNumbers()}, but mapped to their text: key =
+   * 1-based changed line number, value = that line's content.
    *
-   * <p>This method combines the information from {@link #getChangedLineNumbers()} and {@link
-   * #originalGitHubChunk} to provide a direct mapping of changed line numbers to their actual
-   * content.
-   *
-   * @return A map of 1-based changed line numbers to their content.
+   * @return changed line number → line content.
    */
   public Map<Integer, String> getChangedLineNumberToLineContentMap() {
     Map<Integer, String> changedLinesMap = new HashMap<>();

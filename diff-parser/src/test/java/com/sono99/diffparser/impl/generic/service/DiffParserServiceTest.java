@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sono99.diffparser.impl.generic.model.DiffChunk;
 import com.sono99.diffparser.impl.generic.model.DiffedFile;
-import com.sono99.diffparser.impl.generic.model.LineRange;
 import com.sono99.diffparser.impl.generic.model.ParsedDiff;
 import com.sono99.diffparser.impl.utils.BasicTestHelper;
 import java.io.IOException;
@@ -48,7 +47,7 @@ class DiffParserServiceTest {
     // Then
     assertNotNull(parsedDiff);
     assertTrue(parsedDiff.isValid());
-    assertEquals(diffContent, parsedDiff.getOriginalDiffContent());
+    assertEquals(diffContent, parsedDiff.originalDiffContent());
   }
 
   /**
@@ -180,9 +179,9 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Verifies that the service correctly handles line ranges for a newly created file. It asserts
-   * that for a new file, the `sourceLineRange()` of its diff chunks is null, while the
-   * `targetLineRange()` is not null and has a `ChangeType` of `CHANGE`.
+   * Verifies that the service correctly handles line ranges for a newly created file: the source
+   * (old) side has no lines, so its {@code sourceLineRange()} is null, while the target (new) side
+   * is present.
    */
   @Test
   void shouldHandleLineRangesForNewFile() throws IOException {
@@ -213,11 +212,6 @@ class DiffParserServiceTest {
 
     assertNotNull(
         firstChunk.targetLineRange(), "Target line range should not be null for a new file");
-
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        firstChunk.targetLineRange().changeType(),
-        "Change type for new file target range should be CHANGE");
   }
 
   /**
@@ -267,12 +261,12 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Verifies that the `ChangeType` is correctly assigned to `LineRange` objects within diff chunks
-   * for modified, deleted, and new files. This test ensures the accurate categorization of changes
-   * at the line range level.
+   * Verifies which side of a hunk is present for each kind of file change. A modified file has both
+   * a source and a target line range; a deleted file has only a source range; a created file has
+   * only a target range.
    */
   @Test
-  void shouldValidateLineRangeChangeTypes() throws IOException {
+  void shouldValidateLineRangePresenceForEachFileState() throws IOException {
     // Given
     String diffContent = BasicTestHelper.readTestResourceToString("git_diff_01.diff");
 
@@ -282,7 +276,7 @@ class DiffParserServiceTest {
     // Then
     assertTrue(parsedDiff.isValid());
 
-    // --- Test for a modified file (java-parser/pom.xml) ---
+    // --- Modified file (java-parser/pom.xml): both sides present ---
     String modifiedFilePath = "java-parser/pom.xml";
     DiffedFile modifiedFile =
         parsedDiff.topLevelResult().diffedFiles().stream()
@@ -292,67 +286,35 @@ class DiffParserServiceTest {
     assertNotNull(modifiedFile, "Modified file not found");
     assertFalse(modifiedFile.diffChunks().isEmpty(), "Modified file should have diff chunks");
     DiffChunk modifiedChunk = modifiedFile.diffChunks().get(0);
+    assertNotNull(modifiedChunk.sourceLineRange(), "Modified file should have a source line range");
+    assertNotNull(modifiedChunk.targetLineRange(), "Modified file should have a target line range");
 
-    assertNotNull(
-        modifiedChunk.sourceLineRange(), "Source line range should not be null for modified file");
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        modifiedChunk.sourceLineRange().changeType(),
-        "Change type for modified source should be CHANGE");
-    assertNotNull(
-        modifiedChunk.targetLineRange(), "Target line range should not be null for modified file");
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        modifiedChunk.targetLineRange().changeType(),
-        "Change type for modified target should be CHANGE");
-
-    // --- Test for a deleted file (java-parser/ACTIONPLAN.md) ---
-
-    String deletedFilePathForTesting = "java-parser/ACTIONPLAN.md"; // Corrected path
-
+    // --- Deleted file (java-parser/ACTIONPLAN.md): source side only ---
+    String deletedFilePath = "java-parser/ACTIONPLAN.md";
     DiffedFile deletedFile =
         parsedDiff.topLevelResult().diffedFiles().stream()
-            .filter(file -> file.oldFilePath().equals(deletedFilePathForTesting))
+            .filter(file -> file.oldFilePath().equals(deletedFilePath))
             .findFirst()
             .orElse(null);
-
     assertNotNull(deletedFile, "Deleted file not found");
-
     assertFalse(deletedFile.diffChunks().isEmpty(), "Deleted file should have diff chunks");
-
     DiffChunk deletedChunk = deletedFile.diffChunks().get(0);
+    assertNotNull(deletedChunk.sourceLineRange(), "Deleted file should have a source line range");
+    assertNull(deletedChunk.targetLineRange(), "Deleted file should have no target line range");
 
-    assertNotNull(
-        deletedChunk.sourceLineRange(), "Source line range should not be null for deleted file");
-
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        deletedChunk.sourceLineRange().changeType(),
-        "Change type for deleted source should be CHANGE");
-
-    assertNull(deletedChunk.targetLineRange(), "Target line range should be null for deleted file");
-
-    // --- Test for a new file
-    // (java-parser/src/main/java/com/sono99/javaparser/api/v1/model/JavadocNodeV1.java) ---
-
-    String newFilePathForTesting =
-        "java-parser/src/main/java/com/sono99/javaparser/api/v1/model/JavadocNodeV1.java"; // Corrected path
-
+    // --- Created file (JavadocNodeV1.java): target side only ---
+    String newFilePath =
+        "java-parser/src/main/java/com/sono99/javaparser/api/v1/model/JavadocNodeV1.java";
     DiffedFile newFile =
         parsedDiff.topLevelResult().diffedFiles().stream()
-            .filter(file -> file.filePath().equals(newFilePathForTesting))
+            .filter(file -> file.filePath().equals(newFilePath))
             .findFirst()
             .orElse(null);
-    assertNotNull(newFile, "New file not found");
-    assertFalse(newFile.diffChunks().isEmpty(), "New file should have diff chunks");
+    assertNotNull(newFile, "Created file not found");
+    assertFalse(newFile.diffChunks().isEmpty(), "Created file should have diff chunks");
     DiffChunk newChunk = newFile.diffChunks().get(0);
-
-    assertNull(newChunk.sourceLineRange(), "Source line range should be null for new file");
-    assertNotNull(newChunk.targetLineRange(), "Target line range should not be null for new file");
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        newChunk.targetLineRange().changeType(),
-        "Change type for new target should be Change");
+    assertNull(newChunk.sourceLineRange(), "Created file should have no source line range");
+    assertNotNull(newChunk.targetLineRange(), "Created file should have a target line range");
   }
 
   /**

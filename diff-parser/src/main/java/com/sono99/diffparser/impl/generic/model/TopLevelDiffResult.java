@@ -3,48 +3,20 @@ package com.sono99.diffparser.impl.generic.model;
 import java.util.List;
 
 /**
- * Top-level result containing all parsed diff files. This is the main output of the diff parsing
- * process.
+ * The top-level view of a whole diff: every file it touches plus a few whole-diff counters.
  *
- * @param diffedFiles the list of diffed files
- * @param diffHeader the header of the diff
- * @param totalFilesChanged the total number of files changed
- * @param totalAdditions the total number of additions
- * @param totalDeletions the total number of deletions
+ * @param diffedFiles every file the diff touches, in diff order.
+ * @param diffHeader the text that appeared before the first file header (usually empty for a pull
+ *     request diff), or {@code ""} when there is none.
+ * @param totalFilesChanged how many files the diff touches (== {@code diffedFiles.size()}).
+ * @param totalAdditions total lines added across the whole diff. Derived from the structured parse
+ *     (the target side's changed-line positions), never by counting {@code "+"} text.
+ * @param totalDeletions total lines removed across the whole diff. Derived from the structured
+ *     parse (the source side's changed-line positions), never by counting {@code "-"} text.
  */
 public record TopLevelDiffResult(
     List<DiffedFile> diffedFiles,
     String diffHeader,
     int totalFilesChanged,
     int totalAdditions,
-    int totalDeletions) {
-  /**
-   * Gets all line ranges from all files.
-   *
-   * @return list of all line ranges
-   */
-  public List<LineRange> getAllLineRanges() {
-    return diffedFiles.stream().flatMap(file -> file.getAllLineRanges().stream()).toList();
-  }
-
-  /**
-   * Gets line ranges of a specific change type from all files.
-   *
-   * @param changeType the change type
-   * @return list of matching line ranges
-   */
-  public List<LineRange> getLineRangesByType(LineRange.ChangeType changeType) {
-    return diffedFiles.stream()
-        .flatMap(file -> file.getLineRangesByType(changeType).stream())
-        .toList();
-  }
-
-  /**
-   * Checks if there are any actual changes in the diff.
-   *
-   * @return true if has changes
-   */
-  public boolean hasChanges() {
-    return diffedFiles.stream().anyMatch(DiffedFile::hasChanges);
-  }
-}
+    int totalDeletions) {}

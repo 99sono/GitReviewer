@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sono99.diffparser.impl.generic.model.DiffChunk;
 import com.sono99.diffparser.impl.generic.model.DiffedFile;
-import com.sono99.diffparser.impl.generic.model.LineRange;
 import com.sono99.diffparser.impl.generic.model.ParsedDiff;
 import com.sono99.diffparser.impl.utils.BasicTestHelper;
 import java.io.IOException;
@@ -49,7 +48,7 @@ class ParseDiffWithLineAdditionAndModificationTest {
     // Then
     assertNotNull(parsedDiff);
     assertTrue(parsedDiff.isValid());
-    assertEquals(diffContent, parsedDiff.getOriginalDiffContent());
+    assertEquals(diffContent, parsedDiff.originalDiffContent());
   }
 
   /**
@@ -132,14 +131,6 @@ class ParseDiffWithLineAdditionAndModificationTest {
     assertEquals(
         53, diffChunk.targetLineRange().getEndLine(), "Target 1-based end line should be 53");
 
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        diffChunk.sourceLineRange().changeType(),
-        "Source LineRange ChangeType should be CHANGE");
-    assertEquals(
-        LineRange.ChangeType.CHANGE,
-        diffChunk.targetLineRange().changeType(),
-        "Target LineRange ChangeType should be CHANGE");
     // --- Validate Content of originalGitHubChunk ---
     // Source chunk content validation
     List<String> sourceLines = diffChunk.sourceLineRange().originalGitHubChunk().getLines();

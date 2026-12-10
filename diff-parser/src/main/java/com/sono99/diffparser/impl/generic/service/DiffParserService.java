@@ -20,13 +20,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Core service for parsing unified diffs using the java-diff-utils library. Converts library
- * objects to our simplified domain model while preserving original object references for lazy text
- * extraction.
+ * Parses a unified diff (the {@code git diff} / pull-request format) into GitReviewer's small
+ * domain model using the java-diff-utils library.
  *
- * <p>This service implements the blackbox core logic for diff parsing, handling the conversion from
- * UnifiedDiff structures to our ParsedDiff domain model. It maintains references to the original
- * java-diff-utils objects to enable efficient lazy text extraction.
+ * <p>The whole job is to answer, deterministically: <i>which lines of which file changed?</i> The
+ * answer lives in {@link DiffedFile} → {@link DiffChunk} → {@link LineRange}. The library's raw
+ * objects are kept on the model as escape hatches, but nothing here depends on them.
  */
 @Service
 public class DiffParserService {
@@ -34,230 +33,152 @@ public class DiffParserService {
   private static final Logger LOGGER = LoggerFactory.getLogger(DiffParserService.class);
 
   /**
-   * Parses a unified diff string and returns a structured ParsedDiff result.
+   * Parses a unified diff string into a {@link ParsedDiff}.
    *
-   * @param diffContent the unified diff content as a string
-   * @return ParsedDiff containing the parsed diff information, or invalid result on error
+   * @param diffContent the unified diff text.
+   * @return the parsed result. When the input is empty, unparseable, or contains no files, the
+   *     result is marked {@code isValid == false} and carries empty totals rather than throwing.
    */
   public ParsedDiff parseUnifiedDiff(String diffContent) {
-    // Validate input
+    // (a) Nothing to parse.
     if (diffContent == null || diffContent.trim().isEmpty()) {
-      return new ParsedDiff(
-          new TopLevelDiffResult(List.of(), "", 0, 0, 0), // Empty result
-          diffContent,
-          null, // No original unified diff file
-          false // Mark as invalid
-          );
+      return emptyResult(diffContent, null);
     }
 
     try {
-      // (a) Parse using java-diff-utils library
+      // (b) Parse the text with java-diff-utils.
       InputStream inputStream =
           new ByteArrayInputStream(diffContent.getBytes(StandardCharsets.UTF_8));
       UnifiedDiff unifiedDiff = UnifiedDiffReader.parseUnifiedDiff(inputStream);
 
-      // (b) Convert to our domain model
+      // (c) Convert each file into our domain model.
       List<DiffedFile> diffedFiles =
           unifiedDiff.getFiles().stream()
               .map(this::convertUnifiedDiffFile)
               .collect(Collectors.toList());
 
-      // Validate that we have files
+      // (d) A diff that yields no files is not a usable parse.
       if (diffedFiles.isEmpty()) {
         return new ParsedDiff(
-            new TopLevelDiffResult(List.of(), "", 0, 0, 0), // Empty result
-            diffContent,
-            unifiedDiff, // Parsed but empty
-            false // Mark as invalid
-            );
+            new TopLevelDiffResult(List.of(), "", 0, 0, 0), diffContent, unifiedDiff, false);
       }
 
-      // (c) Calculate metrics
-      int totalAdditions = countAdditionsFromDiff(diffContent);
-      int totalDeletions = countDeletionsFromDiff(diffContent);
-
-      // (d) Create top-level result with statistics
-      String diffHeader = extractDiffHeader(unifiedDiff);
-      int totalFilesChanged = diffedFiles.size();
-
+      // (e) Build the top-level result. The addition/deletion totals are derived from the
+      // structured
+      //     parse (the changed-line positions java-diff-utils recorded per chunk) — never by
+      // counting
+      //     "+" / "-" characters in the raw text.
       TopLevelDiffResult topLevelResult =
           new TopLevelDiffResult(
-              diffedFiles, diffHeader, totalFilesChanged, totalAdditions, totalDeletions);
+              diffedFiles,
+              extractDiffHeader(unifiedDiff),
+              diffedFiles.size(),
+              countAddedLines(unifiedDiff),
+              countDeletedLines(unifiedDiff));
 
       return new ParsedDiff(topLevelResult, diffContent, unifiedDiff, true);
 
     } catch (Exception e) {
-      // (e) Handle parsing errors gracefully
+      // (f) Any parse failure degrades to an invalid, empty result instead of propagating.
       LOGGER.warn("Failed to parse unified diff: {}", e.getMessage(), e);
-      return new ParsedDiff(
-          new TopLevelDiffResult(List.of(), "", 0, 0, 0), // Empty result
-          diffContent,
-          null, // No original unified diff file
-          false // Mark as invalid
-          );
+      return emptyResult(diffContent, null);
     }
   }
 
   /**
-   * Converts a UnifiedDiffFile to our DiffedFile domain model.
+   * An invalid result with no files and zeroed totals, optionally still carrying the parsed {@link
+   * UnifiedDiff} when one exists.
+   */
+  private ParsedDiff emptyResult(String diffContent, UnifiedDiff unifiedDiff) {
+    return new ParsedDiff(
+        new TopLevelDiffResult(List.of(), "", 0, 0, 0), diffContent, unifiedDiff, false);
+  }
+
+  /**
+   * Converts one library {@link UnifiedDiffFile} into our {@link DiffedFile}.
    *
-   * @param unifiedDiffFile the library's UnifiedDiffFile object
-   * @return our DiffedFile domain model with original object reference
+   * @param unifiedDiffFile the library's file object.
+   * @return our domain model for that file.
    */
   private DiffedFile convertUnifiedDiffFile(UnifiedDiffFile unifiedDiffFile) {
-    // (a) Extract basic file metadata
+    // (a) The two paths come from the diff's "---" (from / old) and "+++" (to / new) headers.
     String fromFile = unifiedDiffFile.getFromFile();
     String toFile = unifiedDiffFile.getToFile();
-    String repositoryPath = determineRepositoryPath(fromFile, toFile);
 
-    // (b) Convert deltas to diff chunks
+    // (b) Convert the file's deltas (hunks) into our chunks.
     List<DiffChunk> diffChunks =
         unifiedDiffFile.getPatch().getDeltas().stream()
-            .map(delta -> convertDeltaToDiffChunk(delta))
+            .map(this::convertDeltaToDiffChunk)
             .collect(Collectors.toList());
 
-    // (c) Determine file change type
-    boolean isDeleted = unifiedDiffFile.getToFile().equals("/dev/null");
-    boolean isCreatedNew = unifiedDiffFile.getFromFile().equals("/dev/null");
+    // (c) Classify the change using the "/dev/null" sentinel the diff format uses.
+    boolean isDeleted = toFile.equals("/dev/null");
+    boolean isCreatedNew = fromFile.equals("/dev/null");
     boolean isRenamed = !fromFile.equals(toFile) && !isDeleted && !isCreatedNew;
 
     return new DiffedFile(
-        repositoryPath,
-        toFile,
-        isCreatedNew,
-        isDeleted,
-        isRenamed,
-        fromFile,
-        diffChunks,
-        unifiedDiffFile // Preserve original for lazy text extraction
-        );
+        toFile, isCreatedNew, isDeleted, isRenamed, fromFile, diffChunks, unifiedDiffFile);
   }
 
   /**
-   * Converts an AbstractDelta to our DiffChunk domain model.
+   * Converts one library {@link AbstractDelta} (a hunk) into our {@link DiffChunk}.
    *
-   * @param delta the library's AbstractDelta object
-   * @return our DiffChunk domain model with original object reference
+   * @param delta the library's hunk object.
+   * @return our domain model for that hunk.
    */
   private DiffChunk convertDeltaToDiffChunk(AbstractDelta<String> delta) {
-    // (a) Extract position information
+    // (a) The hunk's two sides: the source (old) chunk and the target (new) chunk.
     Chunk<String> sourceChunk = delta.getSource();
     Chunk<String> targetChunk = delta.getTarget();
 
-    // (b) Determine change type based on delta type
-    LineRange.ChangeType changeType = convertDeltaTypeToChangeType(delta.getType());
+    // (b) Wrap each non-empty side in a LineRange. An empty side means there are no lines on that
+    //     side — a created file has no old lines, a deleted file has no new lines — so that side's
+    //     range is null.
+    LineRange sourceLineRange =
+        sourceChunk.size() > 0
+            ? new LineRange(sourceChunk.getPosition(), sourceChunk.last(), sourceChunk)
+            : null;
+    LineRange targetLineRange =
+        targetChunk.size() > 0
+            ? new LineRange(targetChunk.getPosition(), targetChunk.last(), targetChunk)
+            : null;
 
-    // (c) Create source line range (direct 1:1 mapping)
-    LineRange sourceLineRange = null;
-    if (sourceChunk.size() > 0) {
-      sourceLineRange =
-          new LineRange(sourceChunk.getPosition(), sourceChunk.last(), sourceChunk, changeType);
-    }
-
-    // (d) Create target line range (direct 1:1 mapping)
-    LineRange targetLineRange = null;
-    if (targetChunk.size() > 0) {
-      LineRange.ChangeType targetChangeType =
-          changeType == LineRange.ChangeType.DELETE ? LineRange.ChangeType.INSERT : changeType;
-      targetLineRange =
-          new LineRange(
-              targetChunk.getPosition(), targetChunk.last(), targetChunk, targetChangeType);
-    }
-
-    return new DiffChunk(
-        sourceLineRange, targetLineRange, delta // Preserve original for lazy text extraction
-        );
+    return new DiffChunk(sourceLineRange, targetLineRange, delta);
   }
 
-  /**
-   * Converts java-diff-utils delta type to our ChangeType enum.
-   *
-   * @param deltaType the library's delta type
-   * @return our corresponding ChangeType
-   */
-  private LineRange.ChangeType convertDeltaTypeToChangeType(
-      com.github.difflib.patch.DeltaType deltaType) {
-    return switch (deltaType) {
-      case INSERT -> LineRange.ChangeType.INSERT;
-      case DELETE -> LineRange.ChangeType.DELETE;
-      case CHANGE -> LineRange.ChangeType.CHANGE;
-      case EQUAL -> LineRange.ChangeType.EQUAL;
-    };
-  }
-
-  /**
-   * Determines the repository path from the file paths in the diff.
-   *
-   * @param fromFile the original file path
-   * @param toFile the new file path
-   * @return the repository path to use
-   */
-  private String determineRepositoryPath(String fromFile, String toFile) {
-    // Use the non-null file path as repository path
-    if (!fromFile.equals("/dev/null")) {
-      return fromFile;
-    } else if (!toFile.equals("/dev/null")) {
-      return toFile;
-    } else {
-      return "unknown";
-    }
-  }
-
-  /**
-   * Extracts the diff header from the UnifiedDiff object.
-   *
-   * @param unifiedDiff the parsed unified diff
-   * @return the diff header or empty string if none
-   */
+  /** The text that appeared before the first file header, or {@code ""} when there is none. */
   private String extractDiffHeader(UnifiedDiff unifiedDiff) {
     return unifiedDiff.getHeader() != null ? unifiedDiff.getHeader() : "";
   }
 
   /**
-   * Calculates the total number of additions across all deltas in the unified diff.
+   * Total lines added across the whole diff.
    *
-   * @param unifiedDiff the parsed unified diff
-   * @return total number of additions
+   * <p>java-diff-utils records, on each target chunk, the 1-based positions of the lines that were
+   * added. Summing those across every hunk gives the addition count. Derived from the structured
+   * parse, not by counting {@code "+"} text.
    */
-  private int calculateTotalAdditions(UnifiedDiff unifiedDiff) {
+  private int countAddedLines(UnifiedDiff unifiedDiff) {
     return unifiedDiff.getFiles().stream()
         .flatMap(file -> file.getPatch().getDeltas().stream())
-        .mapToInt(delta -> delta.getTarget().size())
+        .mapToInt(delta -> changedLineCount(delta.getTarget()))
         .sum();
   }
 
   /**
-   * Calculates the total number of deletions across all deltas in the unified diff.
-   *
-   * @param unifiedDiff the parsed unified diff
-   * @return total number of deletions
+   * Total lines removed across the whole diff — the same idea as {@link
+   * #countAddedLines(UnifiedDiff)} but reading each source (old) chunk's changed-line positions.
    */
-  private int calculateTotalDeletions(UnifiedDiff unifiedDiff) {
+  private int countDeletedLines(UnifiedDiff unifiedDiff) {
     return unifiedDiff.getFiles().stream()
         .flatMap(file -> file.getPatch().getDeltas().stream())
-        .mapToInt(delta -> delta.getSource().size())
+        .mapToInt(delta -> changedLineCount(delta.getSource()))
         .sum();
   }
 
-  /**
-   * Counts the total number of addition lines in the diff content.
-   *
-   * @param diffContent the diff content as string
-   * @return total number of additions
-   */
-  private int countAdditionsFromDiff(String diffContent) {
-    return (int)
-        diffContent.lines().filter(line -> line.startsWith("+") && !line.startsWith("+++")).count();
-  }
-
-  /**
-   * Counts the total number of deletion lines in the diff content.
-   *
-   * @param diffContent the diff content as string
-   * @return total number of deletions
-   */
-  private int countDeletionsFromDiff(String diffContent) {
-    return (int)
-        diffContent.lines().filter(line -> line.startsWith("-") && !line.startsWith("---")).count();
+  /** How many changed lines a chunk records, or 0 when it records none. */
+  private int changedLineCount(Chunk<String> chunk) {
+    List<Integer> changePositions = chunk.getChangePosition();
+    return changePositions == null ? 0 : changePositions.size();
   }
 }
