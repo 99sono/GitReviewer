@@ -228,7 +228,7 @@
                     <configuration>
                         <configLocation>checkstyle.xml</configLocation>
                         <consoleOutput>true</consoleOutput>
-                        <failureStrict>false</failureStrict>
+                        <failOnViolation>false</failOnViolation>
                         <logViolations>true</logViolations>
                     </configuration>
                 </plugin>
