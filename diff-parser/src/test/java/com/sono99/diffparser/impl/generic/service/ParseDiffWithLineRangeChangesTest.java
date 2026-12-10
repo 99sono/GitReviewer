@@ -18,6 +18,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ContextConfiguration;
 
+/**
+ * Tests the behavior methods on {@code LineRange} (the only model class that has any) using the
+ * same {@code git_diff_02.diff} fixture: hunk text rendering and the changed-line number/content
+ * maps.
+ */
 @SpringBootTest
 @ContextConfiguration(classes = {DiffParserService.class})
 class ParseDiffWithLineRangeChangesTest {
@@ -27,6 +32,15 @@ class ParseDiffWithLineRangeChangesTest {
 
   @Autowired private DiffParserService diffParserService;
 
+  /**
+   * The LineRange behavior test. Everything else in the suite asserts ranges and counts; this one
+   * exercises the methods the model actually has: {@code getChunkLinesAsString()} must reproduce
+   * the full hunk text on both sides (compared against expected-text fixtures), and {@code
+   * getChangedLineNumbers()} / {@code getChangedLineNumberToLineContentMap()} must report the exact
+   * changed lines — source side {49} (one deletion), target side {45, 50} (one addition + one
+   * modification). That +/- granularity comes from java-diff-utils' {@code getChangePosition()} and
+   * is what lets a rule say "line 50 changed, and here is its new text."
+   */
   @Test
   void shouldReturnCorrectChunkLinesAsStringForSourceAndTarget() throws IOException {
     // Given

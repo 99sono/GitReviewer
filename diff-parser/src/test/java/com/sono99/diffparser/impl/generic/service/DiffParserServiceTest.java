@@ -18,6 +18,17 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ContextConfiguration;
 
+/**
+ * Fixture-based unit tests for {@link DiffParserService}, run against the committed diffs in {@code
+ * src/test/resources/diff-examples/}. The fixtures cover the full spectrum of change shapes (a
+ * multi-file diff with created/deleted/modified files, a dedicated rename fixture, plus inline
+ * minimal and malformed inputs), and the tests pin the parser's observable contract: file status
+ * flags and paths, hunk line ranges in both coordinate systems, structurally derived totals, and
+ * graceful handling of bad input.
+ *
+ * <p>For the end-to-end acceptance suite built from real commits, see {@code
+ * DiffParserAcceptanceTest}.
+ */
 @SpringBootTest
 @ContextConfiguration(classes = {DiffParserService.class})
 class DiffParserServiceTest {
@@ -26,15 +37,20 @@ class DiffParserServiceTest {
 
   @Autowired private DiffParserService diffParserService;
 
+  /**
+   * Sanity check that the Spring context wires {@link DiffParserService} at all. If this fails,
+   * nothing else in this class can run, so it earns its keep as a fast, obvious failure signal.
+   */
   @Test
   void contextLoads() {
     assertNotNull(diffParserService);
   }
 
   /**
-   * Tests that the DiffParserService can successfully parse a complex Git diff file
-   * (`git_diff_01.diff`) and produce a valid `ParsedDiff` object. This test ensures the basic
-   * parsing mechanism is functional and that the original diff content is retained.
+   * The smoke test: parse a real, multi-file Git diff ({@code git_diff_01.diff}) end to end and
+   * check the two most basic promises — the result is valid, and the original diff text is
+   * preserved verbatim in {@code originalDiffContent()} (the escape hatch downstream consumers may
+   * need). If this breaks, the parser is fundamentally broken; everything else here is detail.
    */
   @Test
   void shouldParseGitDiff01Successfully() throws IOException {
@@ -51,10 +67,11 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Tests the service's ability to correctly identify and represent a deleted file within a Git
-   * diff. It asserts that the `DiffedFile` object for a deleted file has the `isDeleted()` flag set
-   * to true, `isCreatedNewInMergeRequest()` to false, and that its `oldFilePath()` points to the
-   * original path while `filePath()` is `/dev/null`.
+   * A deleted file is the trickiest path shape the parser handles, because the diff's {@code +++}
+   * header is the {@code /dev/null} sentinel rather than a real path. This test pins the whole
+   * convention: {@code isDeleted()} is true, the real path survives in {@code oldFilePath()}, and
+   * {@code filePath()} becomes {@code "/dev/null"}. Getting this backwards would silently point
+   * downstream rules at a file that no longer exists.
    */
   @Test
   void shouldDetectFileDeletion() throws IOException {
@@ -83,10 +100,10 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Verifies that the service accurately identifies a newly created file within a Git diff. It
-   * checks that the `DiffedFile` object for a new file has `isCreatedNewInMergeRequest()` set to
-   * true, `isDeleted()` to false, and that its `oldFilePath()` is `/dev/null` while `filePath()`
-   * points to the new file path.
+   * The mirror image of deletion: a created file's {@code ---} header is {@code /dev/null}. Pins
+   * that {@code isCreatedNewInMergeRequest()} is true, {@code oldFilePath()} is the sentinel, and
+   * {@code filePath()} holds the new path. Created vs. deleted is the single most important
+   * distinction for a review tool — a rule must never try to read the "old" side of a new file.
    */
   @Test
   void shouldDetectFileCreation() throws IOException {
@@ -115,9 +132,9 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Confirms that the service correctly identifies a modified file within a Git diff. This test
-   * checks that a `DiffedFile` object for a modified file has both `isCreatedNewInMergeRequest()`
-   * and `isDeleted()` set to false, and that its `oldFilePath()` and `filePath()` are identical.
+   * The boring-but-essential baseline: an ordinary edit (neither created, deleted, nor renamed)
+   * keeps {@code oldFilePath() == filePath()} and all three status flags false. Every other test in
+   * this class is a variation on this shape, so pinning the baseline cheaply protects all of them.
    */
   @Test
   void shouldDetectFileModification() throws IOException {
@@ -145,10 +162,11 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Ensures that the service correctly identifies file renames within a Git diff. This test
-   * verifies that a `DiffedFile` object representing a renamed file has `isRenamed()` set to true,
-   * and that both `oldFilePath()` and `filePath()` reflect the correct paths before and after the
-   * rename.
+   * Renames are detected from the diff's {@code rename from}/{@code rename to} metadata (the parser
+   * compares {@code fromFile != toFile}), not from {@code /dev/null} sentinels. This test uses the
+   * dedicated rename fixture ({@code git_diff_03_rename.diff}) to pin that a rename keeps both real
+   * paths, sets {@code isRenamed()}, and does NOT set the created/deleted flags — a rename is a
+   * move, not a new file.
    */
   @Test
   void shouldDetectFileRename() throws IOException {
@@ -179,9 +197,10 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Verifies that the service correctly handles line ranges for a newly created file: the source
-   * (old) side has no lines, so its {@code sourceLineRange()} is null, while the target (new) side
-   * is present.
+   * A created file has no "before" side, so the parser must leave {@code sourceLineRange()} null
+   * rather than inventing an empty range. That null is the contract downstream code relies on:
+   * {@code sourceLineRange == null} means "the file did not exist before." The deliberate {@code
+   * assertNull} matters — an empty-but-non-null range would be a silent voodoo value.
    */
   @Test
   void shouldHandleLineRangesForNewFile() throws IOException {
@@ -215,9 +234,11 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Validates that the service correctly extracts and populates the `DiffChunk` content and line
-   * ranges for a modified file. It checks the `startLine()` and `endLine()` for both source and
-   * target line ranges within a modified file's diff chunk.
+   * Pins the exact hunk geometry of a real modified file (java-parser/pom.xml in git_diff_01): the
+   * source range is 0-based [0..7] and the target range [0..6] — one line shorter on the target
+   * side because the hunk deletes more than it adds. Exact numbers matter because the whole product
+   * is "the affected range in the new file": an off-by-one here would make rules fire on the wrong
+   * lines.
    */
   @Test
   void shouldValidateDiffChunkContentForModifiedFile() throws IOException {
@@ -261,9 +282,10 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Verifies which side of a hunk is present for each kind of file change. A modified file has both
-   * a source and a target line range; a deleted file has only a source range; a created file has
-   * only a target range.
+   * The null-presence contract in one test: a modified file has BOTH ranges, a deleted file has
+   * only the source range, a created file has only the target range. The java-parser and
+   * rule-engine layers branch on this invariant, so it is worth asserting all three states from one
+   * fixture instead of spreading the knowledge across tests.
    */
   @Test
   void shouldValidateLineRangePresenceForEachFileState() throws IOException {
@@ -318,8 +340,9 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Validates that the totalFilesChanged count is correct. Counts the number of file entries in
-   * git_diff_01.diff and asserts that getTotalFilesChanged() returns the expected number.
+   * Cross-checks {@code totalFilesChanged()} against an independent raw-text count of {@code diff
+   * --git} lines in the same fixture. Two different derivation paths agreeing on the same input is
+   * the cheapest possible proof that the file-level bookkeeping is right.
    */
   @Test
   void shouldValidateTotalFilesChanged() throws IOException {
@@ -338,8 +361,11 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Validates that the totalAdditions count is correct. Manually counts the number of addition
-   * lines in git_diff_01.diff and asserts that getTotalAdditions() returns the expected number.
+   * The important totals test. The parser derives {@code totalAdditions()} structurally (summing
+   * each hunk's added-line positions from java-diff-utils), never by counting {@code +} lines in
+   * the raw text. This test recomputes the naive raw-text count independently and requires the two
+   * to agree — independent validation that the structural derivation is correct on a real, messy
+   * multi-file diff.
    */
   @Test
   void shouldValidateTotalAdditions() throws IOException {
@@ -358,8 +384,9 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Validates that the totalDeletions count is correct. Manually counts the number of deletion
-   * lines in git_diff_01.diff and asserts that getTotalDeletions() returns the expected number.
+   * The deletion-side twin of {@link #shouldValidateTotalAdditions()}: the structurally derived
+   * {@code totalDeletions()} must equal an independent raw-text count of {@code -} lines (minus the
+   * {@code ---} file headers) on the same fixture.
    */
   @Test
   void shouldValidateTotalDeletions() throws IOException {
@@ -378,8 +405,9 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Tests that the service correctly handles an empty diff string. Asserts that the result is
-   * marked as invalid and that all statistics are zero.
+   * Garbage-in behavior: an empty string must come back as an invalid parse with all-zero totals —
+   * not an exception, and not a silently "valid" empty diff. A review pipeline will occasionally
+   * hand the parser empty input; it has to fail loudly and cleanly, not mysteriously.
    */
   @Test
   void shouldHandleEmptyDiffString() {
@@ -397,8 +425,10 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Tests that the service correctly handles a malformed diff string. Asserts that the result is
-   * invalid and statistics are zero. The service should not throw an unhandled exception.
+   * Same contract as {@link #shouldHandleEmptyDiffString()} but for arbitrary non-diff text: the
+   * parser must not throw an unhandled exception (java-diff-utils would happily choke on it) and
+   * must report invalid with zero totals. This is the "don't crash the review on a bad PR"
+   * guarantee.
    */
   @Test
   void shouldHandleMalformedDiffString() {
@@ -416,8 +446,10 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Tests that the service correctly handles a diff with no changes. Parses a diff file that
-   * contains file headers but no actual hunks or changes. Asserts that statistics are zero.
+   * A subtle edge: a diff with file headers but zero hunks is structurally VALID (one file is
+   * mentioned) yet has zero additions and zero deletions. The test pins that the parser does not
+   * confuse "file present in the diff" with "file changed" — a PR can list files that ended up
+   * unchanged, and the totals must stay honest about it.
    */
   @Test
   void shouldHandleDiffWithNoChanges() {
@@ -441,8 +473,10 @@ class DiffParserServiceTest {
   }
 
   /**
-   * Tests a single-file, single-hunk diff. Performs all detailed assertions from Phase 3 on this
-   * simple case to isolate logic.
+   * The minimal end-to-end case: one file, one hunk, one deletion + two additions, written inline
+   * so the expected totals (+2/-1) are trivially auditable by eye. Every aggregate assertion in the
+   * fixture-based tests is ultimately grounded in cases like this, where the diff is small enough
+   * to verify by reading it.
    */
   @Test
   void shouldHandleSingleFileSingleHunkDiff() {

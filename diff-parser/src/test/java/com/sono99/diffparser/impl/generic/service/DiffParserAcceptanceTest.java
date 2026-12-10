@@ -108,6 +108,13 @@ class DiffParserAcceptanceTest {
   // 1. pure line addition (91b68cb): LineRange.java gains two imports and a new method
   // -----------------------------------------------------------------------
 
+  /**
+   * Shape: two hunks that add lines and delete nothing. Why it matters: the source side of every
+   * hunk must report an EMPTY changed-line list (not null, not a guess), and the target side must
+   * report exactly the added lines — [5, 7] in hunk 1 and [121..144] in hunk 2. Hunk 2 also pins
+   * cross-hunk arithmetic: its target start sits two lines below the source start precisely because
+   * hunk 1 added two lines above it.
+   */
   @Test
   void pureAddition() throws IOException {
     ParsedDiff parsed = parseSingleFileChallenge("challenge_91b68cb_pure_addition.diff");
@@ -153,6 +160,13 @@ class DiffParserAcceptanceTest {
   // 2. pure line deletion within a file (bc6d020): DiffedFile.java loses two lines
   // -----------------------------------------------------------------------
 
+  /**
+   * Shape: two hunks that delete lines and add nothing — the mirror of {@link #pureAddition()}. Why
+   * it matters: the target side must report empty changed-line lists while the source side reports
+   * exactly the deleted lines ([16] and [28]), and hunk 2's target start sits one line BELOW the
+   * source start because hunk 1 removed a line above it. Deletions live in the "old" coordinate
+   * system, which is what review tools most often get wrong, so they get their own fixture.
+   */
   @Test
   void pureDeletion() throws IOException {
     ParsedDiff parsed = parseSingleFileChallenge("challenge_bc6d020_pure_deletion.diff");
@@ -198,6 +212,13 @@ class DiffParserAcceptanceTest {
   // 3. modification (90a87f6): DiffParserServiceTest.java adds 80 lines, removes 11
   // -----------------------------------------------------------------------
 
+  /**
+   * Shape: additions and deletions in the same file across two hunks (+80/-11). Why it matters:
+   * this is the everyday PR shape, and it forces BOTH coordinate systems into one test — hunk 2
+   * deletes old-file lines [72..79] and adds new-file lines [69..148]. Asserting both sides of one
+   * hunk is what proves the parser keeps old and new line numbers separate instead of collapsing
+   * them into one.
+   */
   @Test
   void modification() throws IOException {
     ParsedDiff parsed = parseSingleFileChallenge("challenge_90a87f6_modification.diff");
@@ -244,6 +265,13 @@ class DiffParserAcceptanceTest {
   // 4. whole-file creation (34ea678): a brand-new 210-line file
   // -----------------------------------------------------------------------
 
+  /**
+   * Shape: a brand-new 210-line file ({@code --- /dev/null}). Why it matters: the extreme addition
+   * case — the source side has no lines at all, so {@code sourceLineRange()} must be null, and the
+   * single target range must span the whole file [1..210] with every line reported as changed. A
+   * parser that invented an empty source range instead of null would silently make "new file" look
+   * like "empty old file" downstream.
+   */
   @Test
   void fileCreation() throws IOException {
     ParsedDiff parsed = parseSingleFileChallenge("challenge_34ea678_file_creation.diff");
@@ -273,6 +301,14 @@ class DiffParserAcceptanceTest {
   // 5. rename with content change (6cd7b13): ClassDeclarationNodeV1 -> TypeDeclarationNodeV1
   // -----------------------------------------------------------------------
 
+  /**
+   * Shape: a rename (70% similarity) whose content also changed, across four hunks. Why it matters:
+   * it combines two tricky facts — the path pair (old -> new, {@code isRenamed()} true, neither
+   * created nor deleted) AND ordinary per-hunk change tracking inside a renamed file. Hunk 1 is the
+   * subtle one: it deletes and re-adds at the same positions, so the source and target changed-line
+   * lists coincide ([7, 8, 9, 13]) — a good check that the two sides are reported independently
+   * rather than copied from each other.
+   */
   @Test
   void renameWithContentChange() throws IOException {
     ParsedDiff parsed = parseSingleFileChallenge("challenge_6cd7b13_rename.diff");
@@ -341,6 +377,13 @@ class DiffParserAcceptanceTest {
   // 6. whole-file deletion (206a871): Modifier.java is removed entirely
   // -----------------------------------------------------------------------
 
+  /**
+   * Shape: the entire file removed ({@code +++ /dev/null}). Why it matters: the extreme deletion
+   * case — {@code targetLineRange()} must be null, the source range must span the whole old file
+   * [1..21], and every line must be reported as deleted. Together with {@link #fileCreation()} this
+   * pins both /dev/null conventions — the only places where the parser's path semantics change
+   * shape.
+   */
   @Test
   void wholeFileDeletion() throws IOException {
     ParsedDiff parsed = parseSingleFileChallenge("challenge_206a871_file_deletion.diff");
